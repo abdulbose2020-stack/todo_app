@@ -1,52 +1,79 @@
 import 'package:flutter/material.dart';
-import 'services/api_service.dart';
+
 import 'models/todo.dart';
+import 'services/api_service.dart';
 
 void main() {
   runApp(const MyApp());
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  const MyApp({super.key, this.apiService});
+
+  final ApiService? apiService;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      home: const HomeScreen(),
+      home: HomeScreen(apiService: apiService),
     );
   }
 }
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.apiService});
+
+  final ApiService? apiService;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  late final ApiService _apiService;
   late final Future<List<Todo>> _todosFuture;
-  @override
-  void initState() {
-    super.initState();
-    _todosFuture = ApiService().fetchTodos();
-  }
 
   final TextEditingController _titleController = TextEditingController();
-
   final List<Todo> _createdTodos = [];
   final Map<int, Todo> _updatedTodos = {};
   final Set<int> _deletedTodoIds = {};
 
+  @override
+  void initState() {
+    super.initState();
+    _apiService = widget.apiService ?? ApiService();
+    _todosFuture = _apiService.fetchTodos();
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    super.dispose();
+  }
+
   Future<void> _addTodo() async {
     final title = _titleController.text.trim();
     if (title.isEmpty) return;
-    final todo = await ApiService().createTodo(title: title, completed: false);
-    setState(() {
-      _createdTodos.add(todo);
-      _titleController.clear();
-    });
+
+    try {
+      final todo = await _apiService.createTodo(
+        title: title,
+        completed: false,
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _createdTodos.add(todo);
+        _titleController.clear();
+      });
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to create todo: $error')),
+      );
+    }
   }
 
   Future<void> _editTodo(Todo todo) async {
@@ -59,9 +86,7 @@ class _HomeScreenState extends State<HomeScreen> {
         content: TextFormField(
           initialValue: todo.title,
           autofocus: true,
-          onChanged: (value) {
-            newTitle = value;
-          },
+          onChanged: (value) => newTitle = value,
         ),
         actions: [
           TextButton(
@@ -69,9 +94,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: const Text('Cancel'),
           ),
           TextButton(
-            onPressed: () {
-              Navigator.pop(dialogContext, newTitle.trim());
-            },
+            onPressed: () => Navigator.pop(dialogContext, newTitle.trim()),
             child: const Text('Save'),
           ),
         ],
@@ -81,7 +104,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (result == null || result.isEmpty) return;
 
     try {
-      final updatedTodo = await ApiService().updateTodo(
+      final updatedTodo = await _apiService.updateTodo(
         id: todo.id,
         title: result,
         completed: todo.completed,
@@ -93,39 +116,50 @@ class _HomeScreenState extends State<HomeScreen> {
         _updatedTodos[todo.id] = updatedTodo;
       });
     } catch (error) {
-      debugPrint('UPDATE TODO ERROR: $error');
-
       if (!mounted) return;
-
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to update todo: $error'),
-          duration: const Duration(seconds: 10),
-        ),
+        SnackBar(content: Text('Failed to update todo: $error')),
       );
     }
   }
 
   Future<void> _deleteTodo(Todo todo) async {
     try {
-      await ApiService().deleteTodo(id: todo.id);
+      await _apiService.deleteTodo(id: todo.id);
 
       if (!mounted) return;
 
       setState(() {
         _deletedTodoIds.add(todo.id);
-        _createdTodos.removeWhere((t) => t.id == todo.id);
+        _createdTodos.removeWhere((item) => item.id == todo.id);
         _updatedTodos.remove(todo.id);
       });
     } catch (error) {
-      debugPrint('DELETE TODO ERROR: $error');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to delete todo: $error')),
+      );
+    }
+  }
+
+  Future<void> _toggleTodo(Todo todo) async {
+    try {
+      final updatedTodo = await _apiService.patchTodoStatus(
+        id: todo.id,
+        completed: !todo.completed,
+      );
 
       if (!mounted) return;
 
+      setState(() {
+        _updatedTodos[todo.id] = todo.copyWith(
+          completed: updatedTodo.completed,
+        );
+      });
+    } catch (error) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Failed to delete todo: $error'),
-        ),
+        SnackBar(content: Text('Failed to update todo status: $error')),
       );
     }
   }
@@ -143,10 +177,12 @@ class _HomeScreenState extends State<HomeScreen> {
               decoration: const InputDecoration(hintText: 'Enter new todo'),
             ),
           ),
-
-          ElevatedButton(onPressed: _addTodo, child: const Text('Add Todo')),
+          ElevatedButton(
+            onPressed: _addTodo,
+            child: const Text('Add Todo'),
+          ),
           Expanded(
-            child: FutureBuilder(
+            child: FutureBuilder<List<Todo>>(
               future: _todosFuture,
               builder: (context, snapshot) {
                 if (snapshot.connectionState == ConnectionState.waiting) {
@@ -157,18 +193,18 @@ class _HomeScreenState extends State<HomeScreen> {
                   return Center(child: Text('Error: ${snapshot.error}'));
                 }
 
-                if (!snapshot.hasData || snapshot.data!.isEmpty) {
-                  return const Center(child: Text('No todos found.'));
-                }
-
                 final allTodos = [
                   ..._createdTodos,
-                  ...snapshot.data!,
+                  ...?snapshot.data,
                 ].where((todo) => !_deletedTodoIds.contains(todo.id)).toList();
 
-                final todos = allTodos.map((todo) {
-                  return _updatedTodos[todo.id] ?? todo;
-                }).toList();
+                final todos = allTodos
+                    .map((todo) => _updatedTodos[todo.id] ?? todo)
+                    .toList();
+
+                if (todos.isEmpty) {
+                  return const Center(child: Text('No todos found.'));
+                }
 
                 return ListView.builder(
                   itemCount: todos.length,
@@ -185,47 +221,17 @@ class _HomeScreenState extends State<HomeScreen> {
                             onPressed: () => _editTodo(todo),
                             icon: const Icon(Icons.edit),
                           ),
-
                           IconButton(
                             onPressed: () => _deleteTodo(todo),
                             icon: const Icon(Icons.delete, color: Colors.red),
                           ),
                           IconButton(
-                            onPressed: () async {
-                              try {
-                                final updatedTodo = await ApiService()
-                                    .patchTodoStatus(
-                                      id: todo.id,
-                                      completed: !todo.completed,
-                                    );
-
-                                if (!mounted) return;
-
-                                setState(() {
-                                  _updatedTodos[todo.id] = todo.copyWith(
-                                    completed: updatedTodo.completed
-                                    );
-                                });
-                              } catch (error) {
-                                debugPrint('PATCH TODO ERROR: $error');
-                                if (!context.mounted) return;
-
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  SnackBar(
-                                    content: Text(
-                                      'Failed to update todo status: $error',
-                                    ),
-                                  ),
-                                );
-                              }
-                            },
+                            onPressed: () => _toggleTodo(todo),
                             icon: Icon(
                               todo.completed
                                   ? Icons.check_box
                                   : Icons.check_box_outline_blank,
-                              color: todo.completed
-                                  ? Colors.green
-                                  : Colors.grey,
+                              color: todo.completed ? Colors.green : Colors.grey,
                             ),
                           ),
                         ],
